@@ -8,7 +8,7 @@
   :root{
     --bg:#f6f3ee; --panel:#ffffff; --ink:#1f2328; --sub:#6b7280; --line:#e5e1da;
     --accent:#2f6fed; --accent-soft:#e8efff;
-    --claude:#d97757; --gemini:#4285f4; --gpt:#10a37f; --pickle:#22c55e; --law:#7c3aed; --me:#334155;
+    --claude:#d97757; --gemini:#4285f4; --gpt:#10a37f; --pickle:#22c55e; --me:#334155;
   }
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,"Apple SD Gothic Neo","Pretendard","Malgun Gothic",sans-serif;background:var(--bg);color:var(--ink);font-size:15px}
@@ -111,7 +111,7 @@
     <div class="msgs" id="msgs"></div>
     <div class="chips" id="chips"></div>
     <div class="inrow">
-      <textarea id="input" placeholder="@클로드 @제미나이 @챗GPT @피클 @법제처 @전체 — 멘션 없이 보내면 기본 비서가 답해요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+      <textarea id="input" placeholder="@클로드 @제미나이 @챗GPT @피클 @전체 — 멘션 없이 보내면 기본 비서가 답해요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
       <button class="pri" id="sendBtn">보내기</button>
     </div>
     <div style="display:flex;justify-content:space-between;margin-top:6px">
@@ -183,11 +183,6 @@
     <div class="codebox" id="pickleGuide"></div>
     <button class="ghost" id="copyGuide" type="button" style="margin-top:6px">안내문 복사</button>
 
-    <h3>⚖️ 법제처</h3>
-    <label>법제처 MCP 서버 주소</label>
-    <input id="s-law-url" placeholder="https://mcp.gomdori.app/law?oc=본인키">
-    <div class="hint">공개 서버가 브라우저 접속을 막으면 연결이 안 될 수 있어요. 그럴 땐 윤성님 깃허브로 가져온 법제처 서버를 직접 실행하고(ALLOWED_ORIGINS에 이 비서실 주소 추가) 그 주소를 넣으면 돼요.
-      채팅에서 <b>@법제처 도시정비법 조합설립</b>처럼 쓰면 법령을 찾아줘요. <b>@법제처 도구</b>라고 쓰면 쓸 수 있는 도구 목록이 나와요.</div>
 
     <div style="display:flex;gap:8px;margin-top:20px">
       <button class="pri" id="saveSet" style="padding:10px 20px">저장</button>
@@ -204,7 +199,6 @@ const AGENTS = {
   gemini:{name:'제미나이', short:'G', color:'var(--gemini)', mention:['제미나이','gemini']},
   gpt:{name:'챗GPT', short:'O', color:'var(--gpt)', mention:['챗GPT','챗지피티','gpt','chatgpt']},
   pickle:{name:'피클', short:'P', color:'var(--pickle)', mention:['피클','pickle']},
-  law:{name:'법제처', short:'법', color:'var(--law)', mention:['법제처','법령','law']},
 };
 const LLM_IDS = ['claude','gemini','gpt'];
 const store = {
@@ -216,7 +210,7 @@ let S = Object.assign({
   claudeKey:'', claudeModel:'claude-sonnet-5-5',
   geminiKey:'', geminiModel:'gemini-2.5-flash',
   gptKey:'', gptModel:'gpt-5-mini',
-  topic:'', lawUrl:'https://mcp.gomdori.app/law'
+  topic:''
 }, store.get('settings', {}));
 if(!S.topic){ S.topic = randomTopic(); store.set('settings', S); }
 let MSGS = store.get('msgs', []);
@@ -233,7 +227,6 @@ function isOn(id){
   if(id==='gemini') return !!S.geminiKey;
   if(id==='gpt') return !!S.gptKey;
   if(id==='pickle') return !!S.topic;
-  if(id==='law') return !!S.lawUrl;
   return false;
 }
 const $ = s => document.querySelector(s);
@@ -336,7 +329,6 @@ async function send(){
   }
   for(const id of targets){
     if(id==='pickle') await toPickle(body);
-    else if(id==='law') await askLaw(body);
     else await askLLM(id, body);
   }
 }
@@ -450,69 +442,6 @@ function pickleGuideText(){
 4) 결제·예약 확정·전화처럼 되돌리기 어려운 일은 실행 전에 나한테 먼저 물어봐.`;
 }
 
-/* ---------- 법제처 (MCP) ---------- */
-let lawSession = null, lawTools = null;
-function parseMcpBody(text){
-  // JSON 또는 SSE(data: ...) 응답 모두 처리
-  const t = text.trim();
-  if(t.startsWith('{')) return JSON.parse(t);
-  const datas = t.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).filter(Boolean);
-  for(let i=datas.length-1;i>=0;i--){ try{ const j = JSON.parse(datas[i]); if(j.result||j.error) return j; }catch(e){} }
-  throw new Error('응답을 해석할 수 없어요');
-}
-async function mcp(method, params, isNote){
-  const headers = {'content-type':'application/json','accept':'application/json, text/event-stream'};
-  if(lawSession) headers['mcp-session-id'] = lawSession;
-  const body = isNote ? {jsonrpc:'2.0', method, params} : {jsonrpc:'2.0', id: Date.now(), method, params};
-  const r = await fetch(S.lawUrl, {method:'POST', headers, body: JSON.stringify(body)});
-  const sid = r.headers.get('mcp-session-id'); if(sid) lawSession = sid;
-  if(isNote) return null;
-  if(!r.ok) throw new Error(await readErr(r));
-  const j = parseMcpBody(await r.text());
-  if(j.error) throw new Error(j.error.message || JSON.stringify(j.error));
-  return j.result;
-}
-async function lawInit(){
-  if(lawTools) return;
-  lawSession = null;
-  await mcp('initialize', {protocolVersion:'2025-06-18', capabilities:{}, clientInfo:{name:'my-office', version:'1.0'}});
-  await mcp('notifications/initialized', {}, true);
-  const res = await mcp('tools/list', {});
-  lawTools = res.tools || [];
-}
-function fillArgs(tool, text){
-  const sch = tool.inputSchema || {}; const props = sch.properties || {};
-  const req = sch.required || [];
-  const key = req.find(k => (props[k]?.type||'string')==='string') || Object.keys(props).find(k => (props[k]?.type||'string')==='string');
-  return key ? {[key]: text} : {};
-}
-async function askLaw(text){
-  if(!S.lawUrl){ addMsg({from:'sys', kind:'sys', text:'[설정]에 법제처 서버 주소를 넣어 주세요.'}); return; }
-  busy.law = true; renderMap();
-  try{
-    await lawInit();
-    if(/^(도구|tools?)$/i.test(text.trim())){
-      addMsg({from:'law', text:'쓸 수 있는 도구:\n' + lawTools.map(t => `• ${t.name} — ${(t.description||'').split('\n')[0].slice(0,80)}`).join('\n') +
-        '\n\n특정 도구를 쓰려면 "@법제처 /도구이름 검색어" 형식으로 보내세요.'});
-      return;
-    }
-    let toolName = 'search_law', q = text;
-    const m = text.match(/^\/(\S+)\s+([\s\S]+)/);
-    if(m){ toolName = m[1]; q = m[2]; }
-    const tool = lawTools.find(t => t.name===toolName) || lawTools.find(t => /search/.test(t.name)) || lawTools[0];
-    if(!tool) throw new Error('서버에서 도구 목록을 받지 못했어요');
-    const res = await mcp('tools/call', {name: tool.name, arguments: fillArgs(tool, q)});
-    const out = (res.content||[]).map(c => c.text || '').join('\n').trim();
-    addMsg({from:'law', text: (out || '(결과 없음)').slice(0, 6000) + `\n\n— 도구: ${tool.name} · 출처: 국가법령정보센터 (최종 판단은 원문 확인)`});
-  }catch(e){
-    lawTools = null;
-    const cors = /Failed to fetch|NetworkError|Load failed/i.test(e.message);
-    addMsg({from:'law', kind:'err', text: cors
-      ? '법제처 서버에 접속하지 못했어요. 공개 서버가 브라우저 접속을 막았을 가능성이 커요.\n→ 윤성님 깃허브로 가져온 법제처 서버를 직접 실행하고, ALLOWED_ORIGINS에 이 비서실 주소를 넣은 뒤 그 주소를 [설정]에 넣어 주세요.'
-      : '법제처 오류: ' + e.message});
-  }finally{ busy.law=false; renderMap(); }
-}
-
 /* ================= 작업 보드 ================= */
 function renderBoard(){
   const sel = $('#taskOwner');
@@ -541,15 +470,14 @@ $('#taskTitle').addEventListener('keydown', e => { if(e.key==='Enter') $('#addTa
 
 /* ================= 설정 ================= */
 const FIELDS = {title:'s-title', owner:'s-owner', def:'s-default', claudeKey:'s-claude-key', claudeModel:'s-claude-model',
-  geminiKey:'s-gemini-key', geminiModel:'s-gemini-model', gptKey:'s-gpt-key', gptModel:'s-gpt-model', topic:'s-topic', lawUrl:'s-law-url'};
+  geminiKey:'s-gemini-key', geminiModel:'s-gemini-model', gptKey:'s-gpt-key', gptModel:'s-gpt-model', topic:'s-topic'};
 function loadSettingsForm(){ Object.entries(FIELDS).forEach(([k,id]) => $('#'+id).value = S[k] || ''); $('#pickleGuide').textContent = pickleGuideText(); }
 $('#saveSet').onclick = () => {
-  const prevTopic = S.topic, prevLaw = S.lawUrl;
+  const prevTopic = S.topic;
   Object.entries(FIELDS).forEach(([k,id]) => S[k] = $('#'+id).value.trim());
   if(!S.title) S.title='나의 AI 비서실'; if(!S.owner) S.owner='윤성님';
   store.set('settings', S);
   if(prevTopic!==S.topic) connectPickle();
-  if(prevLaw!==S.lawUrl) lawTools=null;
   loadSettingsForm(); renderAll();
   $('#testOut').textContent = '저장했어요.';
 };
@@ -571,8 +499,6 @@ $('#testAll').onclick = async () => {
     out.textContent = lines.join('\n');
   }
   lines.push(`피클 우편함: ${pickleState}`);
-  try{ lawTools=null; await lawInit(); lines.push(`법제처: ✅ 도구 ${lawTools.length}개`); }
-  catch(e){ lines.push(`법제처: ❌ ${e.message.slice(0,120)}`); }
   out.textContent = lines.join('\n');
 };
 
